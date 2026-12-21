@@ -323,6 +323,7 @@ impl Descriptor {
     /// Constructs a new [`Descriptor`] from a P2TR payload.
     ///
     /// The payload is expected to be a valid 32-byte X-only public key.
+    /// It is the Taproot output key and goes in the script as is, it is not tweaked here.
     /// This function will validate this key for you, and return an error if validation fails.
     ///
     /// # Example
