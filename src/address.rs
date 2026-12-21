@@ -9,9 +9,10 @@ use bitcoin::{
     hashes::{hash160::Hash as Hash160, sha256::Hash as Hash256, Hash as _},
     key::{TapTweak, TweakedPublicKey},
     script::PushBytes,
-    Address, Network, PubkeyHash, ScriptBuf, ScriptHash, WPubkeyHash, WScriptHash, WitnessProgram,
-    WitnessVersion, XOnlyPublicKey,
+    Address, Network, PubkeyHash, ScriptBuf, ScriptHash, TapNodeHash, WPubkeyHash, WScriptHash,
+    WitnessProgram, WitnessVersion, XOnlyPublicKey,
 };
+use secp256k1::SECP256K1;
 
 use crate::{
     descriptor::{
@@ -124,6 +125,24 @@ impl Descriptor {
                 ScriptBuf::new_p2tr_tweaked(xonly_pubkey.dangerous_assume_tweaked())
             }
         }
+    }
+
+    /// Constructs a new P2TR [`Descriptor`] from a Taproot internal key.
+    ///
+    /// The internal key is tweaked as described in
+    /// [BIP 341](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki), with the
+    /// optional script tree merkle root, and the resulting output key becomes the payload. With no
+    /// merkle root this is the key-path-only output of
+    /// [BIP 86](https://github.com/bitcoin/bips/blob/master/bip-0086.mediawiki), the address
+    /// a BIP 86 wallet derives from this key.
+    ///
+    /// `From<XOnlyPublicKey>` does not tweak: it takes the key as the output key as is.
+    pub fn new_p2tr_from_internal_key(
+        internal_key: XOnlyPublicKey,
+        merkle_root: Option<TapNodeHash>,
+    ) -> Self {
+        let (output_key, _parity) = internal_key.tap_tweak(SECP256K1, merkle_root);
+        Self::from(output_key)
     }
 }
 
@@ -288,6 +307,10 @@ impl TryFrom<WitnessProgram> for Descriptor {
     }
 }
 
+/// Uses the X-only public key as the P2TR output key, without any tweak.
+///
+/// The key must already be the tweaked output key. To build the descriptor from a Taproot internal
+/// key, such as a BIP 86 wallet key, use [`Descriptor::new_p2tr_from_internal_key`].
 impl From<XOnlyPublicKey> for Descriptor {
     fn from(x_only_pubkey: XOnlyPublicKey) -> Self {
         // NOTE: Guaranteed to have 32 bytes.
@@ -756,5 +779,44 @@ mod tests {
             .assume_checked();
         let address_translated = desc.to_address(Network::Bitcoin).unwrap();
         assert_eq!(address, address_translated);
+    }
+
+    #[test]
+    fn p2tr_from_internal_key_bip86() {
+        // BIP 86 test vector, first receiving address m/86'/0'/0'/0/0
+        let internal_key = "cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115"
+            .parse::<XOnlyPublicKey>()
+            .unwrap();
+        let output_key = "a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c"
+            .parse::<XOnlyPublicKey>()
+            .unwrap();
+        let desc = Descriptor::new_p2tr_from_internal_key(internal_key, None);
+        assert_eq!(desc.type_tag(), P2tr);
+        assert_eq!(desc.payload(), output_key.serialize());
+
+        let address = "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr";
+        let address = address
+            .parse::<Address<NetworkUnchecked>>()
+            .unwrap()
+            .assume_checked();
+        let address_translated = desc.to_address(Network::Bitcoin).unwrap();
+        assert_eq!(address, address_translated);
+
+        // `From<XOnlyPublicKey>` takes the key as the output key, so it gives another address
+        assert_ne!(Descriptor::from(internal_key), desc);
+    }
+
+    #[test]
+    fn p2tr_from_internal_key_matches_address_p2tr() {
+        let internal_key = "cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115"
+            .parse::<XOnlyPublicKey>()
+            .unwrap();
+        let merkle_root = TapNodeHash::from_byte_array([1u8; 32]);
+        for merkle_root in [None, Some(merkle_root)] {
+            let desc = Descriptor::new_p2tr_from_internal_key(internal_key, merkle_root);
+            let address = Address::p2tr(SECP256K1, internal_key, merkle_root, Network::Bitcoin);
+            assert_eq!(desc.to_address(Network::Bitcoin).unwrap(), address);
+            assert_eq!(Descriptor::try_from(address).unwrap(), desc);
+        }
     }
 }
